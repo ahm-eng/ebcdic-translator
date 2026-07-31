@@ -1,0 +1,179 @@
+# PURPOSE: Automatically tests, lints, and builds the code every push to GitHub
+
+# SECTION 1: WORKFLOW NAME
+name: CI
+
+# SECTION 2: TRIGGERS 
+on:
+  # Runs when code is pushed to main + develop
+  push:
+    branches: [ main, develop ]
+  
+  # Runs when a Pull Request targeting main is opened or updated
+  pull_request:
+    branches: [ main ]
+  
+  # Can manually trigger the workflow from GitHub UI
+  workflow_dispatch:
+
+# SECTION 3: ENVIRONMENT VARIABLES
+# These variables are available to ALL jobs in this workflow
+env:
+  # Which Go version to use across all jobs
+  # consistent with go.mod
+  # compiled > interpreted language based on scale, latency, etc.
+  GO_VERSION: '1.22'
+
+# SECTION 4: JOBS
+# Each job runs in a fresh virtual machine
+# Jobs can run in parallel or sequentially
+jobs:
+  # JOB 1: TEST
+  test:
+    # Display name in GitHub Actions UI
+    name: Test & Lint
+    
+    # Which virtual machine to use
+    # ubuntu-latest = Free, Linux-based, has Go pre-installed
+    runs-on: ubuntu-latest
+    
+    # Steps run IN ORDER, top to bottom
+    # If any step fails, the job stops immediately
+    steps:
+      
+      
+      # STEP 1: Checkout Code
+      
+      # "uses" = Use a pre-built GitHub Action
+      # actions/checkout = Downloads repository code
+      # @v4 = Version 4 of this action
+      
+      - name: Checkout code
+        uses: actions/checkout@v4
+      
+      
+      # STEP 2: Install Go
+      
+      # actions/setup-go = Downloads and installs Go
+      # @v5 = Version 5 of this action
+      # with = Configuration options for this action
+      # go-version = Which Go version to install
+      # use the variable defined in 'env' section above
+      
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+      
+      
+      # STEP 3: Cache Dependencies
+      
+      # actions/cache = Saves files between workflow runs
+      # Speeds up future runs by reusing downloaded packages
+      # WITHOUT cache: ~2 minutes to download all packages
+      # WITH cache: ~10 seconds to restore from cache
+      
+      - name: Cache Go modules
+        uses: actions/cache@v4
+        with:
+          # Where Go stores downloaded packages on the VM
+          path: ~/go/pkg/mod
+          
+          # Unique cache key based on:
+          # - runner.os = OS (ubuntu-latest)
+          # - hash of go.sum (changes when dependencies change)
+          key: ${{ runner.os }}-go-${{ hashFiles('**/go.sum') }}
+          
+          # If key doesn't match exactly, try these fallback keys
+          restore-keys: |
+            ${{ runner.os }}-go-
+      
+      
+      # STEP 4: Download Dependencies
+      
+      # "run" = Execute a shell command
+      # go mod download = Reads go.mod and downloads all packages
+      # must run before we can build or test
+      
+      - name: Download dependencies
+        run: go mod download
+      
+      
+      # STEP 5: Run Tests with Race Detector
+      
+      # go test = Go's built-in testing tool
+      # -race = Detect race conditions (concurrency bugs)
+      # -coverprofile = Save test coverage to a file
+      # ./... = Test ALL packages (recursive)
+      # If ANY test fails, the entire job stops
+      
+      - name: Run tests with race detector
+        run: go test -race -coverprofile=coverage.out ./...
+      
+      
+      # STEP 6: Upload Coverage Report (Optional)
+      
+      # codecov-action = Uploads coverage data to codecov.io
+      # visual dashboard of tested vs untested code
+      # fail_ci_if_error = false = Don't fail if upload fails
+      
+      - name: Upload coverage reports
+        uses: codecov/codecov-action@v4
+        with:
+          file: ./coverage.out
+          fail_ci_if_error: false
+      
+      
+      # STEP 7: Run Linter
+      
+      # golangci-lint = Static analysis tool for Go
+      # Catches: unused variables, style issues, potential bugs
+      # --timeout = Kill linter after 5 minutes (prevents hanging)
+      # ./... = Lint all packages
+      # If linting fails, job stops
+      
+      - name: Run linter
+        uses: golangci/golangci-lint-action@v4
+        with:
+          version: latest
+          args: --timeout=5m ./...
+
+  # JOB 2: BUILD
+  # This job builds the API binary
+  # "needs: test" = Wait for 'test' job to finish before starting
+  # If 'test' fails, this job is SKIPPED
+  build:
+    name: Build
+    runs-on: ubuntu-latest
+    needs: test
+    
+    steps:
+      # Checkout code again (each job starts fresh)
+      - name: Checkout code
+        uses: actions/checkout@v4
+      
+      # Install Go again (each job starts fresh)
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+      
+      
+      # STEP: Build API Binary
+      
+      # go build = Compiles Go code into an executable binary
+      # -o bin/api = Output file name and location
+      # ./cmd/api = Package path to build (your API entry point)
+      # If compilation fails, job stops
+      - name: Build API binary
+        run: go build -o bin/api ./cmd/api
+      
+      # STEP: Upload Build Artifact
+      # upload-artifact = Saves binary for later use
+      # can download it from GitHub Actions UI
+      # Artifacts are available for 90 days
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: api-binary
+          path: bin/api
